@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>S É A N C E</title>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Crimson+Pro:wght@200;400&display=swap');
+
+        :root {
+            --bg-color: #000;
+            --text-color: #333;
+            --active-color: #666;
+            --bridge-on: #004400;
+            --bridge-off: #440000;
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            cursor: none; /* Hide cursor for projection */
+        }
+
+        body {
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            font-family: 'Crimson Pro', serif;
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
+            text-transform: uppercase;
+            letter-spacing: 0.5em;
+        }
+
+        #display {
+            font-size: 8vw;
+            font-weight: 200;
+            height: 1.2em;
+            margin-bottom: 2em;
+            text-align: center;
+            min-width: 1em;
+        }
+
+        #action-btn {
+            background: transparent;
+            border: 1px solid var(--text-color);
+            color: var(--text-color);
+            font-family: inherit;
+            font-size: 1.5vw;
+            padding: 2em 4em;
+            letter-spacing: 1em;
+            transition: all 0.5s ease;
+            outline: none;
+            user-select: none;
+        }
+
+        #action-btn:active, #action-btn.recording {
+            border-color: var(--active-color);
+            color: var(--active-color);
+            animation: pulse 2s infinite ease-in-out;
+        }
+
+        @keyframes pulse {
+            0% { opacity: 1; }
+            50% { opacity: 0.3; }
+            100% { opacity: 1; }
+        }
+
+        #status-dot {
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            width: 6px;
+            height: 6px;
+            background-color: var(--bridge-off);
+        }
+
+        #status-dot.online {
+            background-color: var(--bridge-on);
+        }
+
+        /* Ambient subtle movement */
+        #display.thinking {
+            filter: blur(2px);
+            opacity: 0.5;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="display"></div>
+    <button id="action-btn">ASK</button>
+    <div id="status-dot"></div>
+
+    <script>
+        const btn = document.getElementById('action-btn');
+        const display = document.getElementById('display');
+        const dot = document.getElementById('status-dot');
+
+        let mediaRecorder;
+        let audioChunks = [];
+        let ws;
+        let currentLetters = [];
+        let shownIndex = -1;
+
+        // Determine API/WS base from current location
+        const API_BASE = window.location.origin.includes('localhost') 
+            ? 'http://localhost:8787' 
+            : window.location.origin.replace('/preview/main/', '');
+
+        const WS_URL = window.location.origin.includes('localhost')
+            ? 'ws://localhost:8787/ws/viewer'
+            : (window.location.protocol === 'https:' ? 'wss://' : 'ws://') + window.location.host + '/ws/viewer';
+
+        function initWS() {
+            ws = new WebSocket(WS_URL);
+            
+            ws.onmessage = (event) => {
+                const data = JSON.parse(event.data);
+                
+                if (data.type === 'state') {
+                    updateStatus(data.state);
+                } else if (data.type === 'bridge_event') {
+                    handleBridgeEvent(data);
+                }
+            };
+
+            ws.onclose = () => {
+                dot.classList.remove('online');
+                setTimeout(initWS, 2000);
+            };
+        }
+
+        function updateStatus(state) {
+            if (state.connectedBridges > 0) {
+                dot.classList.add('online');
+            } else {
+                dot.classList.remove('online');
+            }
+
+            if (state.status === 'thinking') {
+                display.innerText = '';
+                display.classList.add('thinking');
+            } else if (state.status === 'idle') {
+                display.classList.remove('thinking');
+                // Don't clear display immediately, let it fade or stay for effect
+            }
+        }
+
+        function handleBridgeEvent(msg) {
+            if (msg.type === 'progress') {
+                // The screen MUST lag the board.
+                // We only show the letter once the bridge says it reached it.
+                const state = JSON.parse(localStorage.getItem('seance_state') || '{}');
+                // Note: state recovery logic could be more complex, 
+                // but we mainly rely on 'progress' messages.
+                if (msg.index > shownIndex) {
+                    shownIndex = msg.index;
+                    // We need the letters from the previous /ask response or state broadcast
+                    // but for strict sync, we just show characters one by one.
+                    // We'll append whatever character the board just hit.
+                    // To do this reliably, we need the full letter queue.
+                }
+            } else if (msg.type === 'state') {
+                currentLetters = msg.state.letterQueue;
+                if (msg.state.status !== 'spelling') {
+                    shownIndex = -1;
+                }
+                renderSpelling();
+            }
+            
+            // Re-intercept state in events if needed
+            if (msg.state) {
+                currentLetters = msg.state.letterQueue;
+                renderSpelling();
+            }
+        }
+
+        function renderSpelling() {
+            if (shownIndex === -1) {
+                display.innerText = '';
+            } else {
+                display.innerText = currentLetters.slice(0, shownIndex + 1).join('');
+            }
+        }
+
+        // Overriding WS handle for better sync
+        function setupSync() {
+            ws.addEventListener('message', (e) => {
+                const data = JSON.parse(e.data);
+                if (data.type === 'state') {
+                    currentLetters = data.state.letterQueue;
+                    if (data.state.status === 'idle') shownIndex = -1;
+                    renderSpelling();
+                }
+                if (data.type === 'bridge_event' && data.type_orig === 'progress' || data.type === 'progress') {
+                   shownIndex = data.index;
+                   renderSpelling();
+                }
+                // Also handle the raw bridge_event wrapper from the DO
+                if (data.type === 'bridge_event' && data.index !== undefined) {
+                    shownIndex = data.index;
+                    renderSpelling();
+                }
+            });
+        }
+
+        // Recording logic
+        btn.onmousedown = async () => {
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            mediaRecorder = new MediaRecorder(stream);
+            audioChunks = [];
+            
+            mediaRecorder.ondataavailable = (e) => audioChunks.push(e.data);
+            mediaRecorder.onstop = async () => {
+                const audioBlob = new Blob(audioChunks, { type: 'audio/wav' });
+                display.innerText = '';
+                btn.classList.remove('recording');
+                
+                await fetch('/ask/audio', {
+                    method: 'POST',
+                    body: audioBlob
+                });
+            };
+
+            mediaRecorder.start();
+            btn.classList.add('recording');
+        };
+
+        btn.onmouseup = () => {
+            if (mediaRecorder) mediaRecorder.stop();
+        };
+
+        // Touch support
+        btn.ontouchstart = (e) => { e.preventDefault(); btn.onmousedown(); };
+        btn.ontouchend = (e) => { e.preventDefault(); btn.onmouseup(); };
+
+        initWS();
+        setupSync();
+
+    </script>
+</body>
+</html>

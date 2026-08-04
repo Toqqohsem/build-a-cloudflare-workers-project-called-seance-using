@@ -1,0 +1,7 @@
+{
+  "main": "src/index.ts",
+  "compatibility_date": "2024-07-29",
+  "ai": {
+    "binding": "AI"
+  }
+}
